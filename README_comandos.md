@@ -16,9 +16,15 @@ alias nexo='source /opt/ros/humble/setup.zsh && source ~/ros2_ws/install/setup.z
 
 **Terminal 1: robot + Nav2 con el mapa**
 ```bash
+primera vez 
 nexo
-stop_ros
+~/.stop_ros.sh
 ros2 launch nexo_mentorpi nexo_nav.launch.py use_teb:=true 2>&1 | tee ~/shared/nav_log.txt
+
+ya despues
+nexo
+ros2 launch nexo_mentorpi nexo_nav.launch.py use_teb:=true 2>&1 | tee ~/shared/nav_log.txt
+
 ```
 
 **Terminal 2: scan_fixer** (en los primeros 10 s)
