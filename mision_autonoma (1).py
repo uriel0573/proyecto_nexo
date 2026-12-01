@@ -8,6 +8,10 @@ Ciclo 100 % autonomo:
 
   Objeto 1 -> Alm 1 | Objeto 2 -> Alm 2 | Objeto 3 -> Alm 3
 
+  /task = 4 (solo desde FT Optix, nunca aleatorio): el robot interrumpe lo que
+  este haciendo y regresa a AGV Pool (0, 0). Ahi espera un pedido 1-3 o la
+  instruccion 'reanudar' para volver al ciclo (va a Inicio y sigue).
+
 Antes de cada tramo calcula la ruta con Nav2 y revisa la bateria:
   energia = K_PCT_PER_M * distancia + RESERVA_PCT
   (hacia un almacen suma tambien el tramo almacen -> cargador mas cercano,
@@ -16,8 +20,9 @@ Si no alcanza, va al cargador mas cercano al que si llega, espera la carga
 y vuelve a evaluar el tramo pendiente.
 
 Entradas (FT Optix -> MQTT -> mqtt_to_ros):
-  /task      std_msgs/Int32   objeto 1, 2 o 3 (pedido)
+  /task      std_msgs/Int32   objeto 1, 2 o 3 (pedido) | 4 = regresar a AGV Pool
   /instruct  std_msgs/String  'pausa' | 'reanudar' | 'cargado'
+                              ('reanudar' tambien saca al robot de AGV Pool)
   /estop     std_msgs/Bool    true = paro de emergencia, false = continuar
 
 Salidas (ros_to_mqtt -> MQTT -> FT Optix):
@@ -44,10 +49,10 @@ from nav2_simple_commander.robot_navigator import BasicNavigator, TaskResult
 # ---------------------------------------------------------------- configuracion
 # (nombre, x, y, yaw)  yaw=None -> orientarse en la direccion de llegada
 ESTACIONES = {
-    '1': ('Est C1',   1.65,  4.10,  None),
+    '1': ('Est C1',   3.83,  4.32,  None),
     '2': ('Est C2',   0.49,  0.003, None),
     '3': ('Est C3',   7.91, -0.004, None),
-    '4': ('Alm 1',    3.83,  4.32,  None),
+    '4': ('Alm 1',    1.65,  4.10,  None),
     '5': ('Alm 2',    3.82,  0.75,  None),
     '6': ('Alm 3',    8.98,  1.12,  None),
     '7': ('AGV Pool', 0.00,  0.00,  0.0),
@@ -57,16 +62,16 @@ ESTACIONES_CARGA = ('1', '2', '3')
 INICIO = '8'
 AGV_POOL = '7'
 OBJETO_A_ALMACEN = {1: '4', 2: '5', 3: '6'}
+ORDEN_REGRESO_POOL = 4        # /task = 4 -> regresar a AGV Pool (solo FT Optix)
 
-T_ESPERA_PEDIDO = 30.0        # s esperando pedido MQTT en Inicio
-T_DESCARGA = 5.0              # s detenido en el almacen "descargando"
+T_ESPERA_PEDIDO = 20.0        # s esperando pedido MQTT en Inicio
+T_DESCARGA = 12.0              # s detenido en el almacen "descargando"
 K_PCT_PER_M = 4.0             # % de bateria por metro recorrido
 RESERVA_PCT = 20.0            # % minimo que debe sobrar al llegar
 PCT_CARGADO = 80.0            # % con el que sale del cargador
-TOLERANCIA_LLEGADA_M = 0.15   # margen para dar por llegada la meta
+TOLERANCIA_LLEGADA_M = 0.10   # margen para dar por llegada la meta
 REINTENTOS_NAV = 2            # reintentos si Nav2 falla un tramo
 REINTENTOS_RUTA = 3           # reintentos si el planner no encuentra ruta
-
 
 # ---------------------------------------------------------------- utilidades
 def crear_pose(x, y, yaw=None, desde=None):
@@ -99,6 +104,10 @@ def nombre(key):
     return ESTACIONES[key][0]
 
 
+class RegresoPool(Exception):
+    """Se lanza cuando FT Optix manda /task = 4 para interrumpir el ciclo."""
+    
+    
 # ---------------------------------------------------------------- mision
 class Mision:
 
@@ -113,6 +122,9 @@ class Mision:
         self.estop = False
         self.pausa = False
         self.cargado = False
+        self.reanudar = False
+        self.orden_pool = False       # llego /task = 4
+        self.regresando = False       # ya va de regreso a AGV Pool
         self.entregas = 0
         self.ubicacion = AGV_POOL
 
@@ -152,11 +164,18 @@ class Mision:
         self.robot['y'] = msg.pose.pose.position.y
 
     def cb_task(self, msg):
-        if msg.data in OBJETO_A_ALMACEN:
+        if msg.data == ORDEN_REGRESO_POOL:
+            if self.regresando:
+                self.evento('Orden 4 repetida: ya va o esta en AGV Pool')
+            else:
+                self.orden_pool = True
+                self.pedido = None            # se descarta cualquier pedido pendiente
+                self.evento('Orden 4 recibida por MQTT: regresar a AGV Pool')
+        elif msg.data in OBJETO_A_ALMACEN:
             self.pedido = msg.data
             self.evento(f'Pedido recibido por MQTT: objeto {msg.data}')
         else:
-            self.evento(f'Pedido ignorado: objeto {msg.data} no existe (usa 1, 2 o 3)')
+            self.evento(f'Pedido ignorado: {msg.data} no existe (usa 1, 2, 3 o 4)')
 
     def cb_instruct(self, msg):
         orden = msg.data.strip().lower()
@@ -165,6 +184,7 @@ class Mision:
             self.evento('Instruccion: pausa')
         elif orden == 'reanudar':
             self.pausa = False
+            self.reanudar = True
             self.evento('Instruccion: reanudar')
         elif orden == 'cargado':
             self.cargado = True
@@ -177,8 +197,9 @@ class Mision:
         if nuevo != self.estop:
             self.estop = nuevo
             self.evento('PARO DE EMERGENCIA' if nuevo else 'Paro liberado')
-
-    # ---- publicacion
+            
+    
+# ---- publicacion
     def publicar_todo(self):
         self.pub_estado.publish(String(data=self.s_estado))
         self.pub_objeto.publish(Int32(data=self.s_objeto))
@@ -209,7 +230,7 @@ class Mision:
     def texto_bateria(self):
         return 'sin lectura' if self.pct is None else f'{self.pct:.1f}%'
 
-    # ---- esperas
+# ---- esperas
     def spin(self, seg):
         fin = time.time() + seg
         while rclpy.ok() and time.time() < fin:
@@ -282,7 +303,12 @@ class Mision:
             return c
         return None
 
-    # ---- acciones
+    def revisar_pool(self):
+        """Interrumpe el ciclo si llego la orden 4 (excepto cuando ya va de regreso)."""
+        if self.orden_pool and not self.regresando:
+            raise RegresoPool()
+        
+# ---- acciones
     def navegar(self, key):
         """Lleva el robot a una estacion. Devuelve True al llegar."""
         nom, x, y, yaw = ESTACIONES[key]
@@ -297,6 +323,9 @@ class Mision:
 
             llegada = interrumpido = False
             while not self.nav.isTaskComplete():
+                if self.orden_pool and not self.regresando:
+                    self.nav.cancelTask()
+                    raise RegresoPool()
                 if self.estop or self.pausa:
                     self.nav.cancelTask()
                     interrumpido = True
@@ -324,7 +353,8 @@ class Mision:
             self.evento(f'Nav2 no pudo llegar a {nom} (intento {fallos})')
             self.spin(2.0)
         return False
-
+    
+    
     def cargar(self, objetivo):
         objetivo = min(100.0, objetivo)
         self.cargado = False
@@ -333,6 +363,7 @@ class Mision:
                     f'(o instruccion "cargado"). Bateria {self.texto_bateria()}')
         while rclpy.ok():
             self.esperar_si_detenido()
+            self.revisar_pool()
             if self.cargado or (self.pct is not None and self.pct >= objetivo):
                 break
             self.spin(1.0)
@@ -344,6 +375,7 @@ class Mision:
         while rclpy.ok():
             self.esperar_si_detenido()
             self.spin(0.3)
+            self.revisar_pool()
             if self.ubicacion == key:
                 return True
 
@@ -387,6 +419,7 @@ class Mision:
                             'y manda la instruccion "cargado".')
                 self.cargado = False
                 while rclpy.ok() and not self.cargado:
+                    self.revisar_pool()
                     self.spin(1.0)
                 continue
 
@@ -396,7 +429,7 @@ class Mision:
             # se vuelve a evaluar el tramo pendiente desde donde quedo el robot
 
         return False
-
+    
     def tramo(self, key):
         """Insiste en llegar a una estacion; si falla, espera 'reanudar' de FT Optix."""
         while rclpy.ok() and not self.ir_a(key):
@@ -405,6 +438,7 @@ class Mision:
                         f'Revisa el robot y manda la instruccion "reanudar".')
             self.pausa = True
             self.esperar_si_detenido()
+            self.revisar_pool()
 
     def esperar_pedido(self):
         self.estado('ESPERANDO_PEDIDO')
@@ -416,36 +450,62 @@ class Mision:
                 restante = fin - time.time()
                 self.esperar_si_detenido()
                 fin = time.time() + restante    # la pausa no consume el tiempo de espera
+            self.revisar_pool()
             if self.pedido is not None:
                 obj, self.pedido = self.pedido, None
                 return obj, 'MQTT'
             self.spin(0.2)
         return random.choice(sorted(OBJETO_A_ALMACEN)), 'ALEATORIO'
 
-    # ---- ciclo principal
+    def en_agv_pool(self):
+        """Orden 4: va a AGV Pool y espera ahi un pedido 1-3 o 'reanudar'."""
+        self.regresando = True
+        self.orden_pool = False
+        self.objeto(0, '')
+        self.evento('Regresando a AGV Pool por orden de FT Optix')
+        self.tramo(AGV_POOL)
+        self.estado('EN_AGV_POOL')
+        self.destino('')
+        self.evento('En AGV Pool. Esperando pedido 1-3 o "reanudar" de FT Optix')
+        self.reanudar = False
+        while rclpy.ok():
+            self.esperar_si_detenido()
+            self.orden_pool = False            # otra orden 4 aqui no hace nada
+            if self.pedido is not None or self.reanudar:
+                break
+            self.spin(0.2)
+        self.reanudar = False
+        self.regresando = False
+        self.evento('Saliendo de AGV Pool hacia Inicio')
+        
+# ---- ciclo principal
     def correr(self):
         self.esperar_nav2()
         self.evento('Mision autonoma iniciada: AGV Pool -> Inicio')
-        self.tramo(INICIO)
         while rclpy.ok():
-            obj, origen = self.esperar_pedido()
-            alm = OBJETO_A_ALMACEN[obj]
-            self.objeto(obj, origen)
-            self.evento(f'Objeto {obj} ({origen}) -> {nombre(alm)}')
+            try:
+                self.tramo(INICIO)
+                while rclpy.ok():
+                    obj, origen = self.esperar_pedido()
+                    alm = OBJETO_A_ALMACEN[obj]
+                    self.objeto(obj, origen)
+                    self.evento(f'Objeto {obj} ({origen}) -> {nombre(alm)}')
 
-            self.tramo(alm)
-            if not rclpy.ok():
-                break
+                    self.tramo(alm)
+                    if not rclpy.ok():
+                        break
 
-            self.estado('DESCARGANDO')
-            self.spin(T_DESCARGA)
-            self.entregas += 1
-            self.pub_entregas.publish(Int32(data=self.entregas))
-            self.evento(f'Entrega {self.entregas} completada: objeto {obj} en {nombre(alm)}')
-            self.objeto(0, '')
+                    self.estado('DESCARGANDO')
+                    self.spin(T_DESCARGA)
+                    self.entregas += 1
+                    self.pub_entregas.publish(Int32(data=self.entregas))
+                    self.evento(f'Entrega {self.entregas} completada: objeto {obj} en {nombre(alm)}')
+                    self.objeto(0, '')
+                    self.revisar_pool()
 
-            self.tramo(INICIO)
-
+                    self.tramo(INICIO)
+            except RegresoPool:
+                self.en_agv_pool()
 
 def main():
     rclpy.init()
@@ -466,3 +526,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
