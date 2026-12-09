@@ -12,10 +12,10 @@ Usa Nav2 por medio de `BasicNavigator` (`nav2_simple_commander`). Tanto los reco
 stateDiagram-v2
     [*] --> AGV_Pool
     AGV_Pool --> Inicio : ir_a(Inicio)
-    Inicio --> Esperando : 30 s
+    Inicio --> Esperando : 10 s
     Esperando --> Almacen : pedido MQTT (/task)
     Esperando --> Almacen : sin pedido → objeto aleatorio
-    Almacen --> Descargando : 5 s
+    Almacen --> Descargando : 12 s
     Descargando --> Inicio : ir_a(Inicio)
 
     state "Revisión de batería (antes de cada tramo)" as Bat
@@ -33,7 +33,7 @@ stateDiagram-v2
 
 | Objeto | Almacén |
 |---|---|
-| 1 | Alm 1 (3.83, 4.32) |
+| 1 | Alm 1 (1.65, 4.10) |
 | 2 | Alm 2 (3.82, 0.75) |
 | 3 | Alm 3 (8.98, 1.12) |
 
