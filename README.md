@@ -205,10 +205,10 @@ python3 ~/shared/ajustar_arranque.py --verificar      # VMIN=0.3 VMAX=0.35 KICK=
 
 | # | Nombre | x | y | Tipo |
 |---|---|---|---|---|
-| 1 | Est C1 | 1.65 | 4.10 | Carga |
+| 1 | Est C1 | 3.83 | 4.32 | Carga |
 | 2 | Est C2 | 0.49 | 0.00 | Carga |
 | 3 | Est C3 | 7.91 | 0.00 | Carga |
-| 4 | Alm 1 | 3.83 | 4.32 | Almacén (objeto 1) |
+| 4 | Alm 1 | 1.65 | 4.10 | Almacén (objeto 1) |
 | 5 | Alm 2 | 3.82 | 0.75 | Almacén (objeto 2) |
 | 6 | Alm 3 | 8.98 | 1.12 | Almacén (objeto 3) |
 | 7 | AGV Pool | 0.00 | 0.00 | Inicio de turno |
